@@ -1,0 +1,321 @@
+//@version=6
+indicator("VWAP-Volume Momentum Trader", overlay=true)
+
+// --- INPUTS ---
+initialCapital = input.float(10000, "Initial Capital", minval=1000)
+positionSize = input.float(1.0, "Position Size %", minval=0.1, maxval=100) / 100
+stopLoss = input.float(1.0, "Stop Loss %", minval=0.1) / 100
+takeProfit = input.float(2.0, "Take Profit %", minval=0.1) / 100
+
+// --- SIMPLE ALPHA SIGNAL ---
+priceAboveVWAP = close > ta.vwap(close)
+volumeSpike = volume > ta.sma(volume, 20) * 1.5
+bullishSignal = priceAboveVWAP and volumeSpike
+bearishSignal = not priceAboveVWAP and volumeSpike
+
+// --- TRADE TRACKING VARIABLES ---
+var float equity = initialCapital
+var float maxEquity = initialCapital
+var float minEquity = initialCapital
+var int totalTrades = 0
+var int winningTrades = 0
+var int losingTrades = 0
+var float totalProfit = 0.0
+var float totalLoss = 0.0
+var float maxWin = 0.0
+var float maxLoss = 0.0
+var float currentDrawdown = 0.0
+var float maxDrawdown = 0.0
+var bool inTrade = false
+var float entryPrice = 0.0
+var string tradeDirection = ""
+var array<float> tradeReturns = array.new<float>()
+
+// --- ADDED: Track price extremes while in trade ---
+var float highestSinceEntry = 0.0
+var float lowestSinceEntry = 0.0
+var int barsHeld = 0
+
+// --- ADDED: For visualization ---
+var line currentTradeLine = na
+var color lineColor = color.white
+var bool showExit = false
+var color exitColor = color.white
+var float lastPnlPercent = 0.0
+var float lastPnlDollars = 0.0
+var string lastExitReason = ""
+var string lastTradeDirection = ""
+var bool showEntry = false
+var color entryColor = color.white
+
+// --- ENTRY/EXIT LOGIC ---
+positionValue = equity * positionSize
+
+// Track if we should enter a trade
+shouldEnter = (bullishSignal or bearishSignal) and not inTrade
+
+// Reset visualization flags
+showExit := false
+showEntry := false
+
+// Entry logic
+if shouldEnter
+    inTrade := true
+    entryPrice := close
+    tradeDirection := bullishSignal ? "LONG" : "SHORT"
+    totalTrades := totalTrades + 1
+    highestSinceEntry := high
+    lowestSinceEntry := low
+    barsHeld := 0
+    
+    // Set line color based on direction
+    lineColor := bullishSignal ? color.green : color.red
+    entryColor := lineColor
+    
+    // Draw entry line
+    currentTradeLine := line.new(bar_index, entryPrice, bar_index, entryPrice, 
+                                color=lineColor, width=2, style=line.style_solid)
+    
+    // Set entry flag for visualization
+    showEntry := true
+
+// Update price extremes while in trade
+if inTrade
+    barsHeld := barsHeld + 1
+    highestSinceEntry := math.max(highestSinceEntry, high)
+    lowestSinceEntry := math.min(lowestSinceEntry, low)
+    
+    // Update trade line
+    if not na(currentTradeLine)
+        line.set_xy2(currentTradeLine, bar_index, close)
+
+// Check for exit conditions
+exitNow = false
+exitReason = ""
+currentExitPrice = 0.0
+currentPnlPercent = 0.0
+currentPnlDollars = 0.0
+
+if inTrade
+    // Check Take Profit
+    if tradeDirection == "LONG"
+        if highestSinceEntry >= entryPrice * (1 + takeProfit)
+            exitNow := true
+            exitReason := "TP"
+            currentExitPrice := entryPrice * (1 + takeProfit)
+    else
+        if lowestSinceEntry <= entryPrice * (1 - takeProfit)
+            exitNow := true
+            exitReason := "TP"
+            currentExitPrice := entryPrice * (1 - takeProfit)
+    
+    // Check Stop Loss
+    if not exitNow
+        if tradeDirection == "LONG"
+            if lowestSinceEntry <= entryPrice * (1 - stopLoss)
+                exitNow := true
+                exitReason := "SL"
+                currentExitPrice := entryPrice * (1 - stopLoss)
+        else
+            if highestSinceEntry >= entryPrice * (1 + stopLoss)
+                exitNow := true
+                exitReason := "SL"
+                currentExitPrice := entryPrice * (1 + stopLoss)
+    
+    // Time-based exit (max 10 bars)
+    if not exitNow and barsHeld >= 10
+        exitNow := true
+        exitReason := "TIME"
+        currentExitPrice := close
+
+// Process exit
+if exitNow
+    // Calculate P&L
+    priceChange = 0.0
+    if tradeDirection == "LONG"
+        priceChange := (currentExitPrice - entryPrice) / entryPrice
+    else
+        priceChange := (entryPrice - currentExitPrice) / entryPrice
+    
+    currentPnlDollars := positionValue * priceChange
+    currentPnlPercent := priceChange * 100
+    
+    // Update statistics
+    if currentPnlDollars > 0
+        winningTrades := winningTrades + 1
+        totalProfit := totalProfit + currentPnlDollars
+        maxWin := math.max(maxWin, currentPnlDollars)
+    else
+        losingTrades := losingTrades + 1
+        totalLoss := totalLoss + currentPnlDollars
+        maxLoss := math.min(maxLoss, currentPnlDollars)
+    
+    // Update equity (compounding)
+    equity := equity + currentPnlDollars
+    
+    // Update drawdown
+    if equity > maxEquity
+        maxEquity := equity
+        minEquity := equity
+    else
+        minEquity := math.min(minEquity, equity)
+        currentDrawdown := (maxEquity - equity) / maxEquity * 100
+        maxDrawdown := math.max(maxDrawdown, currentDrawdown)
+    
+    // Store trade return
+    array.push(tradeReturns, currentPnlPercent)
+    
+    // Set exit visualization flags
+    showExit := true
+    exitColor := currentPnlDollars > 0 ? color.green : color.red
+    lastPnlPercent := currentPnlPercent
+    lastPnlDollars := currentPnlDollars
+    lastExitReason := exitReason
+    lastTradeDirection := tradeDirection
+    
+    // Close the trade line
+    if not na(currentTradeLine)
+        line.delete(currentTradeLine)
+    
+    // Reset trade state
+    inTrade := false
+    entryPrice := 0.0
+    tradeDirection := ""
+    highestSinceEntry := 0.0
+    lowestSinceEntry := 0.0
+    barsHeld := 0
+
+// --- VISUALIZATION (OUTSIDE CONDITIONAL BLOCKS) ---
+// Plot entry markers
+plotshape(showEntry, "Entry", location=location.abovebar, 
+         color=entryColor, style=shape.labelup, 
+         text="E", textcolor=color.white, size=size.small)
+
+// Plot exit markers
+plotshape(showExit, "Exit", location=location.belowbar, 
+         color=exitColor, style=shape.xcross, 
+         text="X", textcolor=color.white, size=size.small)
+
+// Show current trade background
+bgcolor(inTrade ? color.new(color.orange, 90) : na)
+
+// Create exit labels
+if showExit
+    labelText = lastTradeDirection + " " + lastExitReason + "\n" + 
+               str.tostring(lastPnlPercent, "+#.##") + "%\n" +
+               "$" + str.tostring(lastPnlDollars, "#.##")
+    
+    labelColor = lastPnlDollars > 0 ? color.green : color.red
+    
+    label.new(bar_index, high * 1.01, labelText,
+             color=labelColor,
+             style=label.style_label_down,
+             textcolor=color.white,
+             size=size.small)
+
+// --- CALCULATE KEY METRICS ---
+winRate = totalTrades > 0 ? float(winningTrades) / float(totalTrades) * 100 : 0
+avgWin = winningTrades > 0 ? totalProfit / winningTrades : 0
+avgLoss = losingTrades > 0 ? math.abs(totalLoss) / losingTrades : 0
+profitFactor = totalLoss < 0 ? totalProfit / math.abs(totalLoss) : totalProfit > 0 ? 999 : 1
+expectancy = totalTrades > 0 ? (totalProfit + totalLoss) / totalTrades : 0
+netProfit = totalProfit + totalLoss
+netProfitPercent = (equity - initialCapital) / initialCapital * 100
+
+// Calculate Sharpe ratio
+calculatedSharpeRatio = 0.0
+if array.size(tradeReturns) > 1
+    sumReturns = 0.0
+    for i = 0 to array.size(tradeReturns) - 1
+        sumReturns := sumReturns + array.get(tradeReturns, i)
+    
+    meanReturn = sumReturns / array.size(tradeReturns)
+    
+    sumSquared = 0.0
+    for i = 0 to array.size(tradeReturns) - 1
+        ret = array.get(tradeReturns, i)
+        sumSquared := sumSquared + math.pow(ret - meanReturn, 2)
+    
+    stdDev = math.sqrt(sumSquared / (array.size(tradeReturns) - 1))
+    calculatedSharpeRatio := stdDev > 0 ? meanReturn / stdDev : 0
+
+// Required win rate for break-even
+requiredWR = (stopLoss / (takeProfit + stopLoss)) * 100
+
+// --- DISPLAY RESULTS ---
+var table resultsTable = table.new(position.top_right, 2, 18, 
+                                  bgcolor=color.new(color.black, 85))
+
+if barstate.islast
+    // Update table
+    table.cell(resultsTable, 0, 0, "METRIC", bgcolor=color.blue, text_color=color.white)
+    table.cell(resultsTable, 1, 0, "VALUE", bgcolor=color.blue, text_color=color.white)
+    
+    // Parameters
+    table.cell(resultsTable, 0, 1, "TP/SL")
+    table.cell(resultsTable, 1, 1, str.tostring(takeProfit*100, "#.#") + "%/" + 
+              str.tostring(stopLoss*100, "#.#") + "%")
+    
+    table.cell(resultsTable, 0, 2, "R:R Ratio")
+    table.cell(resultsTable, 1, 2, str.tostring(takeProfit/stopLoss, "#.#") + ":1")
+    
+    // Trade stats
+    table.cell(resultsTable, 0, 3, "Total Trades")
+    table.cell(resultsTable, 1, 3, str.tostring(totalTrades))
+    
+    table.cell(resultsTable, 0, 4, "Win Rate")
+    wrColor = winRate > 50 ? color.green : winRate > 40 ? color.yellow : color.red
+    table.cell(resultsTable, 1, 4, str.tostring(winRate, "#.##") + "%", text_color=wrColor)
+    
+    table.cell(resultsTable, 0, 5, "Req. Win Rate")
+    reqColor = winRate > requiredWR ? color.green : color.red
+    table.cell(resultsTable, 1, 5, str.tostring(requiredWR, "#.##") + "%", text_color=reqColor)
+    
+    table.cell(resultsTable, 0, 6, "Wins/Losses")
+    table.cell(resultsTable, 1, 6, str.tostring(winningTrades) + "/" + str.tostring(losingTrades))
+    
+    // Profit/Loss
+    table.cell(resultsTable, 0, 7, "Total Profit")
+    table.cell(resultsTable, 1, 7, "$" + str.tostring(totalProfit, "#.##"), text_color=color.green)
+    
+    table.cell(resultsTable, 0, 8, "Total Loss")
+    table.cell(resultsTable, 1, 8, "$" + str.tostring(totalLoss, "#.##"), text_color=color.red)
+    
+    table.cell(resultsTable, 0, 9, "Net Profit")
+    netColor = netProfit > 0 ? color.green : color.red
+    table.cell(resultsTable, 1, 9, "$" + str.tostring(netProfit, "#.##") + 
+              " (" + str.tostring(netProfitPercent, "#.##") + "%)", text_color=netColor)
+    
+    // Averages
+    table.cell(resultsTable, 0, 10, "Avg Win")
+    table.cell(resultsTable, 1, 10, "$" + str.tostring(avgWin, "#.##"))
+    
+    table.cell(resultsTable, 0, 11, "Avg Loss")
+    table.cell(resultsTable, 1, 11, "$" + str.tostring(avgLoss, "#.##"))
+    
+    table.cell(resultsTable, 0, 12, "Win/Loss Ratio")
+    winLossRatio = avgLoss > 0 ? avgWin / avgLoss : 999
+    ratioColor = winLossRatio > 2 ? color.green : winLossRatio > 1.5 ? color.yellow : color.red
+    table.cell(resultsTable, 1, 12, str.tostring(winLossRatio, "#.##"), text_color=ratioColor)
+    
+    // Performance Metrics
+    table.cell(resultsTable, 0, 13, "Profit Factor")
+    pfColor = profitFactor > 2 ? color.green : profitFactor > 1.5 ? color.yellow : color.red
+    table.cell(resultsTable, 1, 13, str.tostring(profitFactor, "#.##"), text_color=pfColor)
+    
+    table.cell(resultsTable, 0, 14, "Expectancy")
+    table.cell(resultsTable, 1, 14, "$" + str.tostring(expectancy, "#.##"))
+    
+    table.cell(resultsTable, 0, 15, "Sharpe Ratio")
+    sharpeColor = calculatedSharpeRatio > 1.0 ? color.green : calculatedSharpeRatio > 0.5 ? color.yellow : color.red
+    table.cell(resultsTable, 1, 15, str.tostring(calculatedSharpeRatio, "#.##"), text_color=sharpeColor)
+    
+    table.cell(resultsTable, 0, 16, "Max Drawdown")
+    table.cell(resultsTable, 1, 16, str.tostring(maxDrawdown, "#.##") + "%")
+    
+    table.cell(resultsTable, 0, 17, "Final Equity")
+    table.cell(resultsTable, 1, 17, "$" + str.tostring(equity, "#.##"))
+
+// Plot equity and drawdown
+plot(equity, "Equity", color=color.green, linewidth=1, display=display.none)
+plot(currentDrawdown, "Drawdown %", color=color.red, linewidth=1, display=display.none)
