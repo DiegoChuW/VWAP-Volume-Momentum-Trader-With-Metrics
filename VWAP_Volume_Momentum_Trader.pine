@@ -4,8 +4,8 @@ indicator("VWAP-Volume Momentum Trader", overlay=true)
 // --- INPUTS ---
 initialCapital = input.float(10000, "Initial Capital", minval=1000)
 positionSize = input.float(1.0, "Position Size %", minval=0.1, maxval=100) / 100
-stopLoss = input.float(1.0, "Stop Loss %", minval=0.1) / 100
-takeProfit = input.float(2.0, "Take Profit %", minval=0.1) / 100
+stopLoss = input.float(0.75, "Stop Loss %", minval=0.1) / 100
+takeProfit = input.float(1.5, "Take Profit %", minval=0.1) / 100
 
 // --- SIMPLE ALPHA SIGNAL ---
 priceAboveVWAP = close > ta.vwap(close)
